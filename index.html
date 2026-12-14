@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="theme-color" content="#1F4E78">
-<meta name="robots" content="noindex"><title>حضوري — Ma présence</title>
+<meta name="robots" content="noindex"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><title>حضوري — Ma présence</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:#f3f5f8;color:#1d2733;min-height:100vh}
@@ -10168,7 +10168,7 @@ function call(a,p){
  return fetch(u,{credentials:"omit",redirect:"follow",cache:"no-store"}).then(r=>{if(!r.ok)throw new Error("http "+r.status);return r.json()}).then(j=>{if(j&&j.error==="forbidden")throw new Error("forbidden");return j});
 }
 let MAT=LS.get("ptd_mat"),STATUS=null,RESULT=null,pollT=null,SUM=null;
-async function loadSum(){if(!MAT)return;try{const r=await call("studentStatus",{mat:MAT,full:1});if(r&&r.known&&r.summary){SUM=r.summary;STATUS=r}else if(r&&r.known)SUM=null}catch(e){}if(!scanning)render()}
+async function loadSum(){if(!MAT)return;try{const r=await call("studentStatus",{mat:MAT,full:1});if(r&&r.known){SUM=r.summary||null;STATUS=Object.assign(STATUS||{},r)}else if(r&&r.known===false){SUM=null}}catch(e){}if(!scanning)render();renderExtra()}
 function sumHTML(){if(!SUM||!SUM.length)return"";const lab={ok:["عادي","Normal"],wn:["إنذار","Avertissement"],ex:["مقصى","Exclu"]};
  let h=`<div class="card"><h3 style="margin:0 0 8px;font-size:16px">📋 وضعيتي في المقاييس <small style="color:#6b7785;font-weight:400">— Ma situation</small></h3>`;
  SUM.forEach(x=>{const col=x.st==="ex"?"#c62828":x.st==="wn"?"#e07b00":"#0b8a3e",bg=x.st==="ex"?"#fde4e1":x.st==="wn"?"#fff3df":"#e3f3e8";
@@ -10194,11 +10194,11 @@ function render(){
  h+=`<p class="hint">التأكيد يتم بمسح رمز QR من هاتف الأستاذ داخل القاعة. توقيع واحد لكل هاتف في الحصة.<br>Confirmation par scan du QR du téléphone de l'enseignant, en salle.</p></div>`;
  h+=sumHTML();
  app.innerHTML=h;
- document.getElementById("chg").onclick=()=>{if(confirm("تغيير رقم التسجيل؟ — Changer de matricule ?")){MAT="";LS.set("ptd_mat","");RESULT=null;SUM=null;render()}};
+ document.getElementById("chg").onclick=()=>{if(confirm("تغيير رقم التسجيل؟ — Changer de matricule ?")){MAT="";LS.set("ptd_mat","");RESULT=null;SUM=null;STATUS=null;render();renderExtra()}};
  app.querySelectorAll("[data-scan]").forEach(b=>b.onclick=startScan);
 }
 function msgIn(id,ok,h){const e=document.getElementById(id);if(e)e.innerHTML=`<div class="msg ${ok?"ok":"ko"}">${h}</div>`}
-async function poll(){clearTimeout(pollT);if(!MAT)return;try{const r=await call("studentStatus",{mat:MAT});if(r.known===false){STATUS={open:[]};RESULT={ok:false,html:MSG.unknown}}else STATUS=r}catch(e){}
+async function poll(){clearTimeout(pollT);if(!MAT)return;try{const r=await call("studentStatus",{mat:MAT});if(r.known===false){STATUS={open:[],known:false};RESULT={ok:false,html:MSG.unknown}}else STATUS=Object.assign(STATUS||{},r)}catch(e){}
  if(!scanning)render();pollT=setTimeout(poll,STATUS&&STATUS.open.length?8000:20000)}
 async function sign(code){
  RESULT={ok:true,html:"⏳"};render();
@@ -10216,17 +10216,65 @@ async function startScan(){RESULT=null;
  try{if("BarcodeDetector" in window)det=new BarcodeDetector({formats:["qr_code"]})}catch(e){det=null}
  requestAnimationFrame(tick)}
 function stopScan(){scanning=false;scanBox.style.display="none";if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
-document.getElementById("scanX").onclick=()=>{stopScan();render()};
+document.getElementById("scanX").onclick=()=>{stopScan();if(PROF)profStart();else render()};
 async function tick(){if(!scanning)return;let txt=null;
  if(vid.readyState>=2){
   if(det){try{const r=await det.detect(vid);if(r[0])txt=r[0].rawValue}catch(e){det=null}}
   if(!txt&&window.jsQR){const w=vid.videoWidth,h=vid.videoHeight,s=Math.min(1,640/Math.max(w,h));cv.width=w*s;cv.height=h*s;const cx=cv.getContext("2d",{willReadFrequently:true});cx.drawImage(vid,0,0,cv.width,cv.height);
    const im=cx.getImageData(0,0,cv.width,cv.height);const q=jsQR(im.data,im.width,im.height,{inversionAttempts:"dontInvert"});if(q)txt=q.data}}
+ if(txt&&PROF){profMark(txt);txt=null}
  if(txt){const c=codeFrom(txt);stopScan();if(c)return sign(c);RESULT={ok:false,html:MSG.notOurs};return render()}
  setTimeout(()=>requestAnimationFrame(tick),120)}
+function send(a,p,t){return fetch(API,{method:"POST",body:JSON.stringify({api:a,d:p||{},t:t||""}),headers:{"Content-Type":"text/plain;charset=utf-8"},redirect:"follow",credentials:"omit",cache:"no-store"}).then(r=>{if(!r.ok)throw new Error("http "+r.status);return r.json()})}
+/* ---------- extras : e-mail, justificatifs ---------- */
+function extraBox(){let e=document.getElementById("extra");if(!e){e=document.createElement("div");e.id="extra";document.getElementById("app").after(e)}return e}
+function renderExtra(){const e=extraBox();if(!MAT||!STATUS||STATUS.known===false){e.innerHTML="";return}
+ if(e.contains(document.activeElement))return;
+ const jr=(STATUS.jreq||[]).slice().reverse(),stl={pending:["⏳ في الانتظار","En attente","#e07b00"],accepted:["✅ مقبول","Accepté","#0b8a3e"],rejected:["✖ مرفوض","Refusé","#c62828"]};
+ e.innerHTML=`<div class="card"><h3 style="margin:0 0 6px;font-size:16px">✉️ بريدي الإلكتروني <small style="color:#6b7785;font-weight:400">— Mon e-mail</small></h3>
+ <p class="hint" style="text-align:start;margin:0 0 6px">تصلك عليه تنبيهات الغياب قبل الإنذار والإقصاء.<br><small>Pour recevoir les alertes d'absence.</small></p>
+ <input id="xEm" type="email" dir="ltr" placeholder="nom@exemple.com" value="${esc(STATUS.email||"")}" style="font-size:17px;letter-spacing:0"><button class="btn sec" id="xEmB">حفظ — Enregistrer</button><div id="xEmM"></div></div>
+ <div class="card"><h3 style="margin:0 0 6px;font-size:16px">📎 إرسال مبرر غياب <small style="color:#6b7785;font-weight:400">— Envoyer un justificatif</small></h3>
+ <label>من تاريخ <small>Du</small></label><input id="xF" type="date" style="font-size:17px;letter-spacing:0">
+ <label>إلى تاريخ <small>Au</small></label><input id="xT" type="date" style="font-size:17px;letter-spacing:0">
+ <label>ملاحظة <small>Remarque</small></label><input id="xN" maxlength="300" style="font-size:16px;letter-spacing:0;text-align:start;direction:rtl">
+ <label>صورة الوثيقة <small>Photo du document</small></label><input id="xI" type="file" accept="image/*" style="font-size:14px;letter-spacing:0">
+ <button class="btn" id="xJB">📤 إرسال — Envoyer</button><div id="xJM"></div>
+ ${jr.length?`<div style="margin-top:10px">${jr.map(x=>`<div style="border:1px solid #e3e0d6;border-radius:8px;padding:6px 10px;margin:5px 0;font-size:13px;display:flex;align-items:center"><span style="flex:1;direction:ltr;text-align:start">${esc(x.from)} → ${esc(x.to)}</span><b style="color:${stl[x.status][2]}">${stl[x.status][0]}</b></div>${x.reason?`<div class="hint" style="text-align:start;margin:0 0 6px">${esc(x.reason)}</div>`:""}`).join("")}</div>`:""}</div>`;
+ document.getElementById("xEmB").onclick=async()=>{const v=document.getElementById("xEm").value.trim();try{const r=await send("studentSetEmail",{mat:MAT,email:v});msgIn("xEmM",!!r.ok,r.ok?"تم الحفظ — Enregistré":"بريد غير صالح — E-mail invalide");if(r.ok)STATUS.email=v}catch(er){msgIn("xEmM",false,MSG.net)}};
+ document.getElementById("xJB").onclick=async()=>{const F=document.getElementById("xF").value,T=document.getElementById("xT").value||F,N=document.getElementById("xN").value,fi=document.getElementById("xI").files[0];
+  if(!F||!fi||T<F)return msgIn("xJM",false,"حدّد التاريخ واختر صورة الوثيقة.<br><small>Indiquez la date et choisissez la photo.</small>");
+  const B=document.getElementById("xJB");B.disabled=true;msgIn("xJM",true,"⏳");
+  try{const img=await shrink(fi);const r=await send("studentJustify",{mat:MAT,from:F,to:T,note:N,img});
+   if(r.ok){msgIn("xJM",true,"تم الإرسال، سيراجعه رئيس القسم.<br><small>Envoyé ; il sera examiné.</small>");document.getElementById("xI").value="";setTimeout(()=>{document.activeElement&&document.activeElement.blur();loadSum()},1200)}
+   else msgIn("xJM",false,{img:"الصورة كبيرة جداً — Image trop lourde",toomany:"لديك 5 طلبات في الانتظار — 5 demandes en attente",input:"تحقق من التواريخ — Vérifiez les dates"}[r.error]||MSG.net)}
+  catch(er){msgIn("xJM",false,MSG.net)}B.disabled=false}}
+function shrink(file){return new Promise((res,rej)=>{const u=URL.createObjectURL(file),im=new Image();im.onload=()=>{const mx=1400,s=Math.min(1,mx/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext("2d").drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);let q=.72,d=c.toDataURL("image/jpeg",q);while(d.length>850000&&q>.3){q-=.12;d=c.toDataURL("image/jpeg",q)}res(d)};im.onerror=rej;im.src=u})}
+
+/* ---------- mode enseignant : scanner des cartes QR (?prof) ---------- */
+const PROF=new URLSearchParams(location.search).has("prof");let PTOK=LS.get("ptd_ptok")||"",PMID=null,PSEEN={};
+function profRender(h){app.innerHTML=h;const x=document.getElementById("extra");if(x)x.innerHTML=""}
+async function profStart(){clearTimeout(pollT);document.querySelector("header p").textContent="Scanner des cartes — مسح بطاقات الطلبة";
+ if(!PTOK)return profLogin();
+ let r;try{r=await send("myLive",{},PTOK)}catch(e){return profRender(`<div class="card"><div class="msg ko">${MSG.net}</div></div>`)}
+ if(r.error){PTOK="";LS.set("ptd_ptok","");return profLogin()}
+ const L=r.live||[];
+ profRender(`<div class="card"><h3 style="margin:0 0 8px">📷 الحصص المفتوحة — Séances ouvertes</h3>${L.length?L.map(x=>`<button class="btn" data-pm="${x.mid}" style="margin-top:8px">${esc(x.moduleAr||x.moduleFr)}<br><small style="font-weight:400">${esc(x.groupFr)} · ${x.j+1} · ${x.n}/${x.total}</small></button>`).join(""):`<p class="hint">لا توجد حصة مفتوحة. افتح التوقيع من التطبيق أولاً.<br><small>Ouvrez d'abord la signature dans l'application.</small></p>`}
+ <button class="btn sec" id="pRef">↻ تحديث — Actualiser</button><button class="link" id="pOut" style="margin-top:10px">خروج — Déconnexion</button></div>`);
+ app.querySelectorAll("[data-pm]").forEach(b=>b.onclick=()=>{PMID=b.dataset.pm;PSEEN={};startScan()});
+ document.getElementById("pRef").onclick=profStart;document.getElementById("pOut").onclick=()=>{PTOK="";LS.set("ptd_ptok","");profLogin()}}
+function profLogin(){profRender(`<div class="card"><h3 style="margin:0 0 8px">🔒 دخول الأستاذ — Connexion enseignant</h3><label>البريد — E-mail</label><input id="pE" type="email" dir="ltr" style="font-size:17px;letter-spacing:0" value="${esc(LS.get("ptd_pem")||"")}"><label>كلمة السر — Mot de passe</label><input id="pP" type="password" style="font-size:17px;letter-spacing:0"><button class="btn" id="pB">دخول — Connexion</button><div id="pM"></div></div>`);
+ document.getElementById("pB").onclick=async()=>{const em=document.getElementById("pE").value.trim();LS.set("ptd_pem",em);try{const r=await send("login",{email:em,pw:document.getElementById("pP").value});if(r.ok){PTOK=r.token;LS.set("ptd_ptok",PTOK);profStart()}else msgIn("pM",false,"بيانات خاطئة — Identifiants incorrects")}catch(e){msgIn("pM",false,MSG.net)}}}
+let pBusy=false;
+async function profMark(txt){const mat=String(txt).replace(/^PTD:/i,"").trim();if(!/^PTD:/i.test(txt)){toast("✖ "+MSG.notOurs.split("<")[0],false);return}
+ if(PSEEN[mat]||pBusy)return;pBusy=true;PSEEN[mat]=1;
+ try{const r=await send("scanMark",{mid:PMID,mat},PTOK);toast(r.ok?(r.already?"✔ ":"✅ ")+(r.name||mat):"✖ "+(r.error==="notInGroup"?"ليس من هذا الفوج — Hors groupe":r.error),!!r.ok);try{navigator.vibrate&&navigator.vibrate(r.ok?120:[60,60,60])}catch(e){}}
+ catch(e){delete PSEEN[mat];toast("✖ "+MSG.net,false)}pBusy=false}
+function toast(t,ok){let e=document.getElementById("ptoast");if(!e){e=document.createElement("div");e.id="ptoast";e.style.cssText="position:fixed;left:10px;right:10px;bottom:90px;z-index:60;text-align:center;font-size:18px;font-weight:700;padding:12px;border-radius:12px;color:#fff";scanBox.appendChild(e)}e.style.background=ok?"#0b8a3e":"#c62828";e.innerHTML=t;clearTimeout(e._t);e._t=setTimeout(()=>{e.innerHTML="";e.style.background="transparent"},2200)}
+if("serviceWorker" in navigator&&location.protocol==="https:"){navigator.serviceWorker.register("sw.js").catch(()=>{})}
 /* ---------- start ---------- */
 function start(params){const c=params&&params.c;render();poll();loadSum();if(c&&/^\d{4}$/.test(c)){if(MAT)sign(c);else RESULT={ok:false,html:"أدخل رقم تسجيلك أولاً ثم امسح الرمز مرة أخرى.<br><small>Saisissez d'abord votre matricule, puis rescannez.</small>"}}}
-start(Object.fromEntries(new URLSearchParams(location.search)));
+if(PROF)profStart();else start(Object.fromEntries(new URLSearchParams(location.search)));
 window.__test={sign,codeFrom};
 </script>
 </body>
